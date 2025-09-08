@@ -1,0 +1,501 @@
+---
+title: "Stock Market Prediction"
+author: "Samuel Gadkar"
+date: "April 27, 2025"
+output:
+  pdf_document: default
+
+header-includes:
+  - \linespread{1.6}
+geometry: top=.5in, bottom=.5in, left=.5in, right=.5in
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, include=FALSE}
+library(coda)
+library(rjags)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(knitr)
+library(reshape2)
+```
+
+```{r, include = FALSE}
+stocks <- read.csv("C:/Users/samue/Downloads/dataset61.csv")
+```
+
+\noindent\begin{center}
+\textbf{\Large Introduction}
+\end{center}
+
+Today's financial landscape can be difficult to predict. It is vital to find investment opportunities which provide strong potential for positive returns. To uncover useful information on this, we have been allotted a total of 1,500 data points from 10 stocks each from 5 sectors. Using this data, we plan to make a Bayesian model which can identify the stocks and sectors with the strongest potential.
+
+\noindent\begin{center}
+\textbf{\Large Research Question}
+\end{center}
+
+Given historical patterns, which sectors and individual stocks are most promising for future investment, and how confident are we in making these claims?
+
+\noindent\begin{center}
+\textbf{\Large Data}
+\end{center}
+
+As stated above, we were provided with a total of 1,500 data points. These data points span 5 different sectors, meaning each sector contributes 300 unique entries to the data set. Within each sector, there are 10 distinct stocks. For each of these stocks, we were given 30 observations corresponding to 30 distinct time periods.
+
+Upon examining the data set, we found that it contains three columns. The first column, sector, identifies which of the five sectors the data point belongs to, with values ranging from 1 to 5. The second column, stock, indicates which specific stock within the sector is being referenced, with values from 1 to 10 representing the ten distinct stocks associated with each sector. The third column, flip, is a binary variable where a value of 1 denotes a positive return for the stock during a particular time period, and a value of 0 indicates otherwise. Each unique sector-stock combination has exactly 30 flip values, corresponding to returns over 30 distinct time periods.
+
+\noindent\begin{center}
+\textbf{\Large Exploratory Data Analysis}
+\end{center}
+
+The three stocks with the highest proportion of positive returns were Sector 1 - Stock 2, Sector 1 - Stock 9, and Sector 2 - Stock 7, with .67, .5, and .47 proportion of positive returns, respectively.
+
+```{r, echo=FALSE}
+flip_count_1 <- stocks %>%
+  group_by(sector, stock) %>%
+  summarize(flip_pos = sum(flip == 1), .groups = "drop") %>%
+  mutate(prop_pos = flip_pos / 30) %>%
+  arrange(desc(flip_pos))
+
+most <- flip_count_1 %>% 
+  slice_head(n = 3) %>%
+  rename(
+    Sector = sector, 
+    Stock = stock, 
+    "Proportion of Positive Returns" = prop_pos,
+    "Number of Positive Returns" = flip_pos
+  )
+
+kable(most, digits = 4, caption = "Top 3 Sector-Stock Combinations by Proportion and Number of Positive Returns")
+```
+
+As for the stocks with the smallest proportion of positive returns, Sector 5 -  Stock 7 was at the top of this list with only .17. Other stocks with little proportions were Sector 2 - Stock 10, Sector 5 - Stock 6, Sector 2 - Stock 1, and Sector 1 - Stock 8. These four stocks had .2, .23, .23, and .23 proportion of positive returns, respectively.
+
+```{r, echo=FALSE}
+least <- flip_count_1 %>%
+  slice_tail(n = 5) %>%
+  arrange(flip_pos) %>%
+  rename(
+    Sector = sector, 
+    Stock = stock, 
+    "Proportion of Positive Returns" = prop_pos,
+    "Number of Positive Returns" = flip_pos
+  )
+
+kable(least, digits = 4,  caption = "Bottom 5 Sector-Stock Combinations by Proportion and Number of Positive Returns")
+```
+
+If we generalize this information to just look at the sector level, we can see that Sector 3 had the highest average proportion of positive returns with a average of .38. Following them, Sector 1 had .35, Sector 4 had .34, and finally Sector 2 and 5 had .31. Although if you look at the 95% confidence intervals, you can see that many of the intervals have quite a bit of overlap. Thus, by looking at this, we can't be extremely confident in the differences between the unique sectors. Due to this, we plan on predicting optimal stocks and sectors using Bayesian analysis.
+
+```{r, fig.width=3.5, fig.height=2.5, fig.align="center", echo=FALSE}
+average_ci <- stocks %>%
+  group_by(sector, stock) %>%
+  summarize(flip_pos = sum(flip == 1), .groups = "drop") %>%
+  group_by(sector) %>%
+  summarize(
+    avg = mean(flip_pos),
+    se = sd(flip_pos) / sqrt(n()),
+    t = qt(0.975, df = n() - 1),
+    lower = avg - t * se,
+    upper = avg + t * se,
+    avg_prop = avg / 30,
+    lower_prop = lower / 30,
+    upper_prop = upper / 30,
+    .groups = "drop"
+  ) %>%
+  arrange(desc(avg))
+
+ggplot(average_ci, aes(x = reorder(sector, avg_prop), 
+                       y = avg_prop)) +
+  geom_point(size = 2) +
+  geom_errorbar(aes(ymin = lower_prop, ymax = upper_prop), width = 0.1) +
+  coord_flip() +
+  labs(
+    title = "95% Confidence Interval for Average Positive Returns by Sector",
+    x = "Sector",
+    y = "Average Proportion of Positive Returns"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(size = 8, hjust = 0.5),
+    axis.text = element_text(size = 8),
+    axis.title = element_text(size = 8),
+    plot.margin = margin(8, 8, 8, 8)
+  )
+```
+
+```{r, echo=FALSE}
+average_ci_count <- average_ci %>%
+  transmute(
+    Sector = sector,
+    `Average Number of Positive Returns` = avg,
+    `Lower 95% CI (Count)` = lower,
+    `Upper 95% CI (Count)` = upper
+  )
+
+kable(
+  average_ci_count,
+  digits = 4,
+  caption = "95% Confidence Interval for Average Positive Returns (Count) Per Sector"
+)
+```
+
+\noindent\begin{center}
+\textbf{\Large Limitation and Potential Sources of Bias}
+\end{center}
+
+Before jumping into the actual model that was used, there are certain limitations and areas where bias may occur that should be pointed out:
+
+\begin{itemize}
+  \item \textbf{Binary Value:} All we know is whether the stock had a positive or a negative return; this gives us no information on how much of a positive or negative return there was.
+  \item \textbf{Number of Observations:} We only have 30 observations per stock, which might not necessarily be enough to capture the true long-term trend of the stock itself.
+  \item \textbf{Return Behavior:} We are assuming that the stock's probability of a positive return remains constant across all 30 of the time periods it was captured in.
+  \item \textbf{Definition of Sectors:} There is no way to know how specific or generalized the sectors are since we have no idea about what each of them stands for.
+  \item \textbf{External Factors:} The model does not take into account any external factors in the market that may influence the results such as inflation or interest rates.
+  \item \textbf{Stock Generalization:} We don't know if the stocks selected for each sector give us a complete representation of the sector as a whole. For example, we could have been provided more stocks that are over- or under-performing compared to the overall sector.
+  \item \textbf{Independent and Identically Distributed:} We are assuming that each stock is iid (independently and identically distributed), and thus we are presuming that stocks from one sector don't have impacts on stocks from another sector. Additionally, we are also assuming that events from one period aren't affecting other periods.
+\end{itemize}
+
+\newpage
+
+\noindent\begin{center}
+\textbf{\Large Model}
+\end{center}
+
+**Model Specification**
+
+To uncover valuable insights, I modeled the probability of a positive stock return using a hierarchical Bayesian framework that captures variability at the market, sector, and stock levels. The goal was to account for natural similarities between stocks within the same sector while allowing for differences across sectors.
+
+Let:
+$$
+y_k = \text{number of positive returns for stock } k \text{ (from } n = 30 \text{ periods)}
+$$
+$$
+p_j = \text{probability that stock } j \text{ has a positive return in a given period}
+$$
+$$
+\theta_{stock,j} = \text{log-odds of } p_j
+$$
+
+The model structure is:
+
+***Hyperparameters:***
+$$
+\theta_{market} \sim \text{Normal}(0,1000), \quad \tau_{sector} \sim \text{Gamma}(1,1), \quad \tau_{stock} \sim \text{Gamma}(1,1)
+$$
+***Sector Level:***
+$$
+\theta_{sector,i} \sim \text{Normal}(\theta_{market}, \tau_{sector}), \quad i = 1, \cdots ,5
+$$
+***Stock Level:***
+$$
+\theta_{stock,j} \sim \text{Normal}(\theta_{sector,\text{sector\_id}[j]}, \tau_{stock}), \quad j = 1, \cdots ,50
+$$
+$$
+p_j = \text{logit}^{-1}(\theta_{stock,j}) = \frac{1}{1+\exp(-\theta_{stock,j})}
+$$
+***Observed Data:***
+$$
+y_k \sim \text{Binomial}(n_k, p_{\text{stock\_id}[k]}), \quad k=1, \cdots ,300
+$$
+
+In this structure:
+
+$\theta_{market}$ represents the overall market mean log-odds of a positive return.
+
+$\theta_{sector,i}$ captures sector-specific deviations from the overall market.
+
+$\theta_{stock,j}$ captures stock-specific deviations from their sector mean.
+
+Thus, the model captures variation at three levels: overall market, sector-specific, and stock-specific.
+
+**Conditional Independence and Prior Assumptions**
+
+\begin{itemize}
+\item The sectors are conditionally independent across all of the sectors knowing market, but not conditionally independent to market values.
+\item The stocks are conditionally independent across all of the stocks knowing sectors, but not conditionally independent to sector values.
+\item The flips across time periods are conditionally independent.
+\item Priors on variance terms are weakly informative, chosen to regularize the estimates without overpowering the observed data.
+\end{itemize}
+
+**Model Fitting**
+
+The model was fitted using Markov Chain Monte Carlo (MCMC) methods implemented through the rjags package in R.
+
+\begin{itemize}
+  \item \textbf{Initialization:} Two chains were initialized with dispersed random values across parameters.
+  \item \textbf{Iterations:} Each chain was run for a total of 15,000 iterations, with: 5,000 iterations devoted to burn-in, 5,000 iterations used for adaptation, and 5,000 iterations retained for posterior inference.
+  \item \textbf{Diagnostics:} Traceplots indicating good mixing across chains (fat marker test) and posterior densities were unimodel and mostly symmetric. Additionally, important metrics such as ACF and ESS were calculated.
+\end{itemize}
+
+Posterior samples were extracted for stock-level probabilities ($p_j$), sector-level means ($\theta_{sector,i}$), and the overall market mean ($\theta_{market}$) for further interpretation and investment recommendations.
+
+\noindent\begin{center}
+\textbf{\Large Conclusions}
+\end{center}
+
+**Summary of Findings**
+
+Using the hierarchical Bayesian model, I obtained posterior distributions for each stock's probability of a positive return  and sector-level effects. Overall, evidence was found for variation at market, sector, and stock-specific levels. Specifically, there seems to be a larger variability in stock-specific variability compared to sector variability. The posterior mean of the overall market log-odds was approximately -.67, which suggests that across the market, a positive return  was slightly less likely than a negative one in a given period.
+
+Variability was notably larger at the  stock level than the sector level. The posterior mean for $\tau_{sector}$ was approximately .98, while $\tau_{stock}$ was much  higher at approximately 6.99. This indicates that  most of the variability is driven by differences between individual stocks rather than sectors.
+
+**Best and Worst Sectors for Investment**
+
+Based on the posterior probabilities, Sector 2 has the highest estimated probability of a positive return, with a value of approximately .34. Following that, Sector 1 was a close second with a probability of about .335. Although, with their probabilities being so close, we should be slightly cautious about making these assumptions regarding sectors.
+
+While these two sectors were at the top of their category, the posterior probabilities show that Sector 5 has the lowest probability with a value of .327.
+
+```{r, echo=FALSE}
+sector_performance <- data.frame(
+  Sector = c("Sector 2", "Sector 1", "Sector 4", "Sector 3", "Sector 5"),
+  P_Mean = c(0.3396184, 0.3354984, 0.3318694, 0.3317144, 0.3268192)
+)
+
+kable(sector_performance,
+      col.names = c("Sector", "Estimated Probability of Positive Return"),
+      caption = "Best to Worst Performing Sectors Based on Model Estimates",
+      digits = 4)
+```
+
+**Best and Worst Stocks for Investment**
+
+After transforming the stock-level posteriors using the inverse logit function, the stocks with the highest posterior probabilities of positive returns were:
+
+```{r, echo=FALSE}
+top_stocks <- data.frame(
+  Stock = c("Sector 1 - Stock 6", "Sector 5 - Stock 1", "Sector 4 - Stock 2"),
+  P_Mean = c(0.5064319, 0.4174390, 0.4030404)
+)
+
+kable(top_stocks, 
+      col.names = c("Stock", "Estimated Probability of Positive Return"),
+      caption = "Top 3 Most Promising Stocks Based on Model Estimates (Highest to Lowest)",
+      digits = 4)
+```
+
+Among these, Stock 6 from Sector 1 stood out as the most promising individual stock for investment.
+
+Although, if you are determined to invest in the best stock within each of the sectors, then this would be suggested based on the calculated probabilities:
+
+```{r, echo=FALSE}
+best_stock_each_sector <- data.frame(
+  Sector = c("Sector 1", "Sector 2", "Sector 3", "Sector 4", "Sector 5"),
+  Best_Stock = c("Stock 6", "Stock 4", "Stock 3", "Stock 2", "Stock 1"),
+  P_Mean = c(0.5064319, 0.3843597, 0.3848255, 0.4030404, 0.4174390)
+)
+
+kable(best_stock_each_sector,
+      col.names = c("Sector", "Best Performing Stock", "Estimated Probability of Positive Return"),
+      caption = "Best Performing Stock Within Each Sector",
+      digits = 4)
+```
+
+\newpage
+
+**Interpretation and Limitation**
+
+While certain stocks and sectors exhibited higher probabilities of positive returns, it is important to recognize the uncertainty in these estimates. This caution should be noted due to the limited sample size per stock (30 periods), as well as the binary nature of the data. Additionally, the model assumes a constant probability across time and does not  account for external market factors, which would likely affect real-world performance.
+
+\newpage
+
+\noindent\begin{center}
+\textbf{\Large Appendix}
+\end{center}
+
+\noindent\begin{center}
+\textbf{\large Section 1}
+\end{center}
+
+```{r}
+flip_count_1 <- stocks %>%
+  group_by(sector, stock) %>%
+  summarize(flip_pos = sum(flip == 1), .groups = "drop") %>%
+  arrange(desc(flip_pos))
+print(flip_count_1)
+
+flip_count_2 <- stocks %>%
+  group_by(sector) %>%
+  summarize(flip_pos = sum(flip == 1), .groups = "drop") %>%
+  arrange(desc(flip_pos))
+print(flip_count_2)
+
+flip_count_3 <- stocks %>%
+  group_by(sector, stock) %>%
+  summarize(flip_pos = sum(flip == 1), .groups = "drop") %>%
+  group_by(sector) %>%
+  summarize(avg_flip_pos = mean(flip_pos), .groups = "drop") %>%
+  arrange(desc(avg_flip_pos))
+print(flip_count_3)
+```
+
+\noindent\begin{center}
+\textbf{\large Section 2}
+\end{center}
+
+```{r}
+set.seed(3303)
+
+stocks$stock_id <- as.numeric(as.factor(interaction(stocks$sector, stocks$stock)))
+stocks$sector_id <- as.numeric(as.factor(stocks$sector))
+
+jags_data <- list(
+  y = stocks$flip,
+  stock_id = stocks$stock_id,
+  sector_id = as.numeric(as.factor( 
+    sapply(stocks$stock_id, function(sid) {
+      unique(stocks$sector_id[stocks$stock_id == sid])
+    })
+  )),
+  n = rep(1, nrow(stocks)),
+  num_stocks = length(unique(stocks$stock_id)),
+  num_sectors = length(unique(stocks$sector_id))
+)
+
+inits_list <- list(
+  list(.RNG.name = "base::Super-Duper", .RNG.seed = 3303),
+  list(.RNG.name = "base::Super-Duper", .RNG.seed = 3304)
+)
+
+model_string <- "
+model {
+  for (i in 1:num_sectors) {
+    theta_sector[i] ~ dnorm(theta_market, tau_sector)
+  }
+
+  for (j in 1:num_stocks) {
+    theta_stock[j] ~ dnorm(theta_sector[sector_id[j]], tau_stock)
+    logit(p[j]) <- theta_stock[j]
+  }
+
+  for (k in 1:length(y)) {
+    y[k] ~ dbin(p[stock_id[k]], n[k])
+  }
+
+  theta_market ~ dnorm(0, 1/1000)
+  tau_sector ~ dgamma(1, 1)
+  tau_stock  ~ dgamma(1, 1)
+}
+"
+
+model <- jags.model(textConnection(model_string),
+                    data = jags_data,
+                    inits = inits_list,
+                    n.chains = 2,
+                    n.adapt = 5000)
+
+update(model, 5000)
+
+samples <- coda.samples(model,
+                        variable.names = c("theta_stock", "theta_sector", "theta_market", "tau_stock", "tau_sector"),
+                        n.iter = 5000)
+
+summary_obj <- summary(samples)
+print(summary_obj)
+
+ilogit <- function(x) 1 / (1 + exp(-x))
+
+theta_means <- summary_obj$statistics[, "Mean"]
+
+theta_stock_means_logit <- theta_means[grep("theta_stock", names(theta_means))]
+p_stock <- ilogit(theta_stock_means_logit)
+names(p_stock) <- paste0("p_stock[", seq_along(p_stock), "]")
+
+posterior_summary <- data.frame(
+  Stock = names(p_stock),
+  P_Mean = p_stock
+)
+
+posterior_summary <- posterior_summary %>%
+  arrange(desc(P_Mean))
+
+print(posterior_summary)
+
+theta_sector_means_logit <- theta_means[grep("theta_sector", names(theta_means))]
+p_sector <- ilogit(theta_sector_means_logit)
+names(p_sector) <- paste0("p_sector[", seq_along(p_sector), "]")
+
+posterior_sector_summary <- data.frame(
+  Sector = names(p_sector),
+  P_Mean = p_sector
+)
+
+posterior_sector_summary <- posterior_sector_summary %>%
+  arrange(desc(P_Mean))
+
+print(posterior_sector_summary)
+```
+
+\noindent\begin{center}
+\textbf{\large Section 3}
+\end{center}
+
+```{r}
+traceplot(samples[, "theta_market"],
+          main = "Traceplot")
+
+traceplot(samples[, "tau_sector"],
+          main = "Traceplot")
+
+traceplot(samples[, "tau_stock"],
+          main = "Traceplot")
+
+densplot(samples[, "theta_market"],
+         main = "Density: theta_market",
+         xlab = "theta_market")
+
+densplot(samples[, "tau_sector"],
+         main = "Density: tau_sector",
+         xlab = "tau_sector")
+
+densplot(samples[, "tau_stock"],
+         main = "Density: tau_stock",
+         xlab = "tau_stock")
+
+densplot(samples[, "theta_sector[1]"],
+         main = "Density: theta_sector[1]",
+         xlab = "theta_sector[1]")
+
+densplot(samples[, "theta_stock[1]"],
+         main = "Density: theta_stock[1]",
+         xlab = "theta_stock[1]")
+```
+
+\noindent\begin{center}
+\textbf{\large Section 4}
+\end{center}
+
+```{r}
+acf(as.matrix(samples)[, grep("theta_market", colnames(as.matrix(samples)))],
+    lag.max = 50,
+    main = "ACF for theta_market")
+
+acf(as.matrix(samples)[, grep("tau_sector", colnames(as.matrix(samples)))],
+    lag.max = 50,
+    main = "ACF for tau_sector")
+
+acf(as.matrix(samples)[, grep("tau_stock", colnames(as.matrix(samples)))],
+    lag.max = 50,
+    main = "ACF for tau_stock")
+
+acf(as.matrix(samples)[, grep("theta_sector\\[1\\]", colnames(as.matrix(samples)))],
+    lag.max = 50,
+    main = "ACF for theta_sector[1]")
+
+acf(as.matrix(samples)[, grep("theta_stock\\[1\\]", colnames(as.matrix(samples)))],
+    lag.max = 50,
+    main = "ACF for theta_stock[1]")
+
+ess_vals <- effectiveSize(samples)
+ess_df <- data.frame(
+  Parameter = names(ess_vals),
+  ESS = as.numeric(ess_vals)
+) %>%
+  arrange(ESS)
+
+print(ess_df)
+```
